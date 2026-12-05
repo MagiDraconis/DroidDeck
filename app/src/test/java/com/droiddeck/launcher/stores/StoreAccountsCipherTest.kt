@@ -64,7 +64,13 @@ class StoreAccountsCipherTest {
         StoreAccounts.encryptAll(app)
 
         for (store in Store.entries) {
-            val text = file(store).readText()
+            val f = file(store)
+            if (store == Store.DROP) {
+                assertFalse(store.id, f.exists())
+                assertNull(store.id, StoreAccounts.read(app, store))
+                continue
+            }
+            val text = f.readText()
             assertTrue(store.id, CredentialCipher.isEnvelope(JSONObject(text)))
             assertFalse(store.id, text.contains("secret"))
             assertEquals(store.id, creds.toString(), StoreAccounts.read(app, store).toString())

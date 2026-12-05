@@ -12,6 +12,7 @@ crate-type = ["cdylib"]
 [dependencies]
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc", "block-padding"] }
+ctr = "0.9"
 crc32fast = "1"
 hmac = "0.12"
 jni = "0.21"
@@ -19,7 +20,7 @@ libc = "0.2"
 lzma-rs = { version = "0.3", default-features = false, features = ["raw_decoder"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 rand = "0.8"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "blocking"] }
 rsa = "0.9"
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "sync", "io-util"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }

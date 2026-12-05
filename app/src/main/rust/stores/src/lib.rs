@@ -3,6 +3,7 @@
 #![allow(clippy::missing_safety_doc, clippy::result_large_err)]
 
 pub mod amazon;
+pub mod drop;
 pub mod ubisoft;
 pub mod ea;
 pub mod epic;

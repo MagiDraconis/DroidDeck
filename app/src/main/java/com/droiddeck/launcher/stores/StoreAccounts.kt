@@ -34,6 +34,7 @@ object StoreAccounts {
         val text = try { f.readText() } catch (e: Exception) { return markUnavailable(store, e) }
         val json = try { JSONObject(text) } catch (e: Exception) { return unreadable(f, store, e) }
         if (!CredentialCipher.isEnvelope(json)) {
+            if (store == Store.DROP) return unreadable(f, store, IllegalStateException("plaintext credentials"))
             unavailable.remove(store)
             seal(f, json)?.let { Log.i(TAG, "stores: credentials encrypted ${store.id}") }
             return json
@@ -67,8 +68,8 @@ object StoreAccounts {
     fun write(context: Context, store: Store, json: JSONObject) {
         unavailable.remove(store)
         val f = credentialsFile(context, store)
-        if (seal(f, json, retry = store == Store.XBOX || store == Store.ROCKSTAR) == null) {
-            check(store != Store.XBOX && store != Store.ROCKSTAR) { "Android Keystore is unavailable for ${store.label} credentials" }
+        if (seal(f, json, retry = store == Store.XBOX || store == Store.ROCKSTAR || store == Store.DROP) == null) {
+            check(store != Store.XBOX && store != Store.ROCKSTAR && store != Store.DROP) { "Android Keystore is unavailable for ${store.label} credentials" }
             put(f, json.toString())
         }
     }
@@ -90,7 +91,7 @@ object StoreAccounts {
     fun signedInAs(context: Context, store: Store): String? {
         val json = read(context, store) ?: return if (isUnavailable(store)) store.label else null
         if (store == Store.XBOX) return json.optString("username").takeIf { it.isNotBlank() }
-        if (store == Store.BATTLENET || store == Store.STEAM) return json.optString("display_name").takeIf { it.isNotBlank() }
+        if (store == Store.BATTLENET || store == Store.STEAM || store == Store.DROP) return json.optString("display_name").takeIf { it.isNotBlank() }
         if (json.optString("access_token", "").isEmpty()) return null
         return json.optString("display_name", "").ifEmpty { json.optString("username", "") }.ifEmpty { store.label }
     }
