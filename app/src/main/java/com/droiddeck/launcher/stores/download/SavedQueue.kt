@@ -57,18 +57,33 @@ object SavedQueue {
         this.app = app
         rows ?: return
         Thread({
-            val back = (0 until rows.length()).mapNotNull { i ->
+            val saved = (0 until rows.length()).mapNotNull { i ->
                 runCatching {
                     val o = rows.getJSONObject(i)
-                    Triple(itemOf(o.getJSONObject("item")), o.optString("root").takeIf { it.isNotEmpty() }?.let(::File), o.optBoolean("paused"))
+                    val item = itemOf(o.getJSONObject("item"))
+                    val root = o.optString("root").takeIf { it.isNotEmpty() }?.let(::File)
+                    Triple(item, root, o.optBoolean("paused"))
                 }.getOrNull()
+            }
+            val known = saved.map { key(it.first) }.toSet()
+            val rowsToRestore = saved.toMutableList()
+            rowsToRestore += com.droiddeck.launcher.stores.drop.DropRecovery.orphaned(app, known)
+                .filter { key(it.first) !in known }
+                .map { Triple(it.first, it.second, true) }
+            val back = rowsToRestore.mapNotNull { (item, root, paused) ->
+                if (DownloadQueue.entry(key(item)) != null) return@mapNotNull null
+                if (item.store == Store.DROP) {
+                    val resume = { StoresState.install(app, item, root) }
+                    if (!com.droiddeck.launcher.stores.drop.DropRecovery.prepareRestore(app, item, root, resume)) return@mapNotNull null
+                } else if (paused) DownloadQueue.holdPaused(key(item))
+                Triple(item, root, paused)
             }
             if (back.isEmpty()) return@Thread
             StoresState.post {
-                for ((item, root, paused) in back) {
-                    if (DownloadQueue.entry(key(item)) != null) continue
-                    if (paused) DownloadQueue.holdPaused(key(item))
-                    if (item.store == Store.GOG && item.extra.containsKey(com.droiddeck.launcher.stores.gog.GogMaintenance.OPERATION)) {
+                for ((item, root, _) in back) {
+                    if (item.store == Store.DROP) {
+                        StoresState.install(app, item, root)
+                    } else if (item.store == Store.GOG && item.extra.containsKey(com.droiddeck.launcher.stores.gog.GogMaintenance.OPERATION)) {
                         Thread({
                             runCatching { com.droiddeck.launcher.stores.gog.GogMaintenance.restore(app, item) }
                                 .onFailure { DownloadQueue.recordFailed(app, DownloadEntry(item.store, item.id, item.title), it.message ?: "GOG recovery failed") }

@@ -290,6 +290,39 @@ absent or that of empty input are created without a request. `.amazon_download_i
 created when a run starts and removed when it succeeds, which also creates
 `.amazon_download_complete`; nothing reads either marker.
 
+## `com.droiddeck.launcher.stores.drop.DropNative`
+
+Drop chunk engine. Kotlin parses the manifest and writes the durable checkpoint; Rust opens one
+plan handle, fetches, decrypts, hashes and writes one chunk per call, and verifies the plan's files.
+All results are JSON strings; a failure is `{"ok":false,"code":"<CODE>","message":"…"}` with a code
+from `manifest`, `network`, `auth`, `disk`, `integrity`, `cancelled`, `unsupported`, `io`. Nothing
+sensitive is logged. Without the native library `DropNative.ready()` is false and Drop reports
+"the store engine is not available".
+
+| Method | JNI signature | Purpose |
+|---|---|---|
+| `nativeOpenPlan(manifest: String, root: String): String?` | `(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;` | parse and validate the full manifest, create `root`, return `{ok,handle,fingerprint,installBytes,downloadBytes,versions,warnings}` |
+| `nativePlanSummary(handle: Long): String?` | `(J)Ljava/lang/String;` | `{ok,chunks:[{version,chunk,length,digest,fragments:[{path,start,length,permissions,write}]}],files:[{path,size,version}]}` |
+| `nativeDownloadChunk(handle: Long, versionId: String, chunkId: String, url: String, authorization: String): String?` | `(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;` | stream exactly one chunk, decrypt with AES-128-CTR-64LE, verify SHA-256, write its fragments, sync; returns `{ok,verifiedBytes,written:[{path,start,length,sha256}]}` |
+| `nativeValidateChunk(handle: Long, digests: String): String?` | `(JLjava/lang/String;)Ljava/lang/String;` | re-hash persisted fragments from `[{path,start,length,sha256}]`; `{ok,valid}` |
+| `nativeVerifyFiles(handle: Long): String?` | `(J)Ljava/lang/String;` | hash every final file against the plan; `{ok,valid}` |
+| `nativeCancel(handle: Long)` | `(J)V` | set the chunk cancel flag; idempotent |
+| `nativeClosePlan(handle: Long)` | `(J)V` | cancel and drop the handle |
+
+The handle is a heap id; close it exactly once after the run. `nativeDownloadChunk` creates its own
+`reqwest::blocking` client with redirects disabled, a 30 s connect timeout and a 1800 s overall
+timeout, and sends `Authorization` only when the argument is non-empty. HTTP 401/403 maps to
+`auth`; other non-2xx responses map to `network`. The chunk URL is built by Kotlin from a depot
+endpoint that has already passed the HTTPS-origin check. The Rust side writes only below the
+canonical root passed to `nativeOpenPlan`, never follows a symlink and never sets setuid/setgid.
+
+The on-disk chunk contract is: final files live below `root`; a fragment write goes to its final
+path at the manifest offset (there is no per-file temporary file), and Kotlin records a chunk in
+the job checkpoint only after `nativeDownloadChunk` returned `ok`. On the next run Kotlin
+re-validates every recorded chunk with `nativeValidateChunk`, and after the last chunk
+`nativeVerifyFiles` must pass before the sidecar marks the game installed. The manifest fingerprint
+from `nativeOpenPlan` is persisted with the job and must match on resume.
+
 ## `com.droiddeck.launcher.stores.steam.SteamNative`
 
 Steam store engine (`src/steam/`): signs in with the Linux Steam client's saved login, lists the

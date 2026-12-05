@@ -1046,6 +1046,7 @@ internal fun storePalette(base: Palette, store: Store?): Palette {
         Store.UBISOFT -> Color(0xFF2E7DFF) to Color(0xFF1A5BD6)
         Store.EA -> Color(0xFFFF4747) to Color(0xFFE03030)
         Store.ROCKSTAR -> Color(0xFFFCAF17) to Color(0xFFD98E00)
+        Store.DROP -> Color(0xFF3D8BFF) to Color(0xFF1F5FBF)
         Store.STEAM -> Color(0xFF1A9FFF) to Color(0xFF0F6FC0)
         null -> return base
     }
