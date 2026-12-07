@@ -107,7 +107,12 @@ object DropBackend : StoreBackend {
             bytesTotal = item.sizeBytes,
             location = StoreInstallRoot.labelFor(app, folder),
         )
-        DownloadQueue.enqueue(app, entry) { DropInstaller(app, item, folder, record) }
+        val localId = record.localId
+        DownloadQueue.enqueue(app, entry) {
+            val current = DropCheckpoint.load(app, localId)
+                ?: throw IllegalStateException("The Drop download record is missing.")
+            DropInstaller(app, item, File(current.installFolder), current)
+        }
     }
 
     override fun uninstall(context: Context, game: InstalledStoreGame) {

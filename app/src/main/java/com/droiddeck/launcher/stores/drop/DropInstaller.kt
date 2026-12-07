@@ -35,12 +35,11 @@ internal class DropInstaller(
         running = true
         try {
             return install(handle)
-        } catch (e: DropUnsupportedException) {
-            Log.w(TAG, "unsupported: ${e.message}")
-            return e.message
-        } catch (e: Exception) {
-            Log.w(TAG, "install failed: ${e.javaClass.simpleName}")
-            return "Drop download failed (${e.javaClass.simpleName})."
+        } catch (t: Throwable) {
+            if (!cancelled.get() && !handle.isCancelled) {
+                runCatching { DropCheckpoint.markState(app, record.localId, "failed") }
+            }
+            throw t
         } finally {
             running = false
             plan?.close()
@@ -49,14 +48,14 @@ internal class DropInstaller(
     }
 
     private fun install(handle: DownloadQueue.JobHandle): String? {
-        if (!DropNative.ready()) return DropNative.ENGINE_MISSING
-        val session = DropAuth.current(app) ?: return "Sign in to Drop to continue this download."
+        if (!DropNative.ready()) throw IllegalStateException(DropNative.ENGINE_MISSING)
+        val session = DropAuth.current(app) ?: throw IllegalStateException("Sign in to Drop to continue this download.")
         this.session = session
         if (session.identity.serverId != record.serverId || session.identity.accountId != record.accountId) {
-            return "This download belongs to a different Drop account."
+            throw IllegalStateException("This download belongs to a different Drop account.")
         }
         val gameId = item.extra["gameId"] ?: record.gameId
-        if (gameId.isBlank()) return "This Drop game is missing its server id."
+        if (gameId.isBlank()) throw IllegalStateException("This Drop game is missing its server id.")
 
         handle.stage(DownloadStage.MANIFEST, "Checking the Windows version")
         val selection = DropLibrary.selectVersion(session, gameId, record.versionId)
@@ -71,15 +70,15 @@ internal class DropInstaller(
             return "The pinned Drop version is not offered any more."
         }
         if (record.manifestFingerprint != null && record.manifestFingerprint != nativePlan.fingerprint) {
-            return "The Drop manifest changed since this download started. Cancel and retry."
+            throw IllegalStateException("The Drop manifest changed since this download started. Cancel and retry.")
         }
         DropCheckpoint.pinManifest(app, record.localId, versionId, nativePlan.fingerprint)
         record.versionId = versionId
         record.manifestFingerprint = nativePlan.fingerprint
 
-        val summary = nativePlan.summary() ?: return "The Drop plan summary could not be read."
+        val summary = nativePlan.summary() ?: throw IllegalStateException("The Drop plan summary could not be read.")
         val chunksJson = summary.optJSONArray("chunks") ?: JSONArray()
-        if (chunksJson.length() == 0) return "The Drop manifest has no downloadable chunks."
+        if (chunksJson.length() == 0) throw IllegalStateException("The Drop manifest has no downloadable chunks.")
         val chunks = (0 until chunksJson.length()).mapNotNull { index ->
             val chunk = chunksJson.optJSONObject(index) ?: return@mapNotNull null
             val version = chunk.optString("version")
@@ -87,7 +86,7 @@ internal class DropInstaller(
             if (version.isBlank() || id.isBlank()) return@mapNotNull null
             ChunkInfo(version, id, chunk.optLong("length"))
         }
-        if (chunks.size != chunksJson.length()) return "The Drop plan contains an unreadable chunk."
+        if (chunks.size != chunksJson.length()) throw IllegalStateException("The Drop plan contains an unreadable chunk.")
 
         verifyCompleted(nativePlan)
 
@@ -96,11 +95,11 @@ internal class DropInstaller(
         val remaining = (nativePlan.installBytes - done).coerceAtLeast(0)
         val available = StoreInstallRoot.availableBytes(folder.parentFile ?: folder)
         if (remaining > available) {
-            return "Not enough space: ${formatBytes(remaining)} needed, ${formatBytes(available)} free."
+            throw IllegalStateException("Not enough space: ${formatBytes(remaining)} needed, ${formatBytes(available)} free.")
         }
 
         val endpoints = depotEndpoints(session, gameId, versionId)
-        if (endpoints.isEmpty()) return "No Drop depot offers this version."
+        if (endpoints.isEmpty()) throw IllegalStateException("No Drop depot offers this version.")
         handle.progress(done, total, "Downloading")
 
         for (chunk in chunks) {
@@ -111,7 +110,7 @@ internal class DropInstaller(
             val written = result?.optJSONArray("written")
             if (written == null) {
                 if (cancelled.get() || handle.isCancelled) break
-                return result?.optString("message").orEmpty().ifBlank { "A Drop chunk failed to download." }
+                throw IllegalStateException(result?.optString("message").orEmpty().ifBlank { "A Drop chunk failed to download." })
             }
             val digests = (0 until written.length()).mapNotNull { index ->
                 val fragment = written.optJSONObject(index) ?: return@mapNotNull null
@@ -120,8 +119,10 @@ internal class DropInstaller(
                 if (path.isBlank() || sha.length != 64) return@mapNotNull null
                 DropFragmentDigest(path, fragment.optLong("start"), fragment.optLong("length"), sha)
             }
-            if (digests.size != written.length()) return "Drop returned an unreadable fragment digest."
+            if (digests.size != written.length()) throw IllegalStateException("Drop returned an unreadable fragment digest.")
             DropCheckpoint.commitChunk(app, record.localId, key, digests)
+            record.completed[key.storageKey] = digests
+            record.state = "active"
             done += chunk.length
             handle.progress(done, total, "Downloading")
         }
@@ -138,14 +139,14 @@ internal class DropInstaller(
 
         handle.stage(DownloadStage.VERIFY, "Checking every file")
         val valid = nativePlan.verifyFiles()?.optBoolean("valid") == true
-        if (!valid) return "Downloaded files did not match the Drop manifest. Resume to repair."
-        if (record.completedCount() < chunks.size) return "Some Drop chunks are still missing. Resume to finish."
+        if (!valid) throw IllegalStateException("Downloaded files did not match the Drop manifest. Resume to repair.")
+        if (record.completedCount() < chunks.size) throw IllegalStateException("Some Drop chunks are still missing. Resume to finish.")
 
         handle.stage(DownloadStage.INSTALL, "Finishing the installation")
         val launch = selection.detail.launches.firstNotNullOfOrNull { DropCommand.parse(it.command, it.args) }
-            ?: return "This Drop game has no directly runnable Windows executable."
+            ?: throw IllegalStateException("This Drop game has no directly runnable Windows executable.")
         val exe = File(folder, launch.first)
-        if (!exe.isFile) return "The Drop game's executable is missing after download."
+        if (!exe.isFile) throw IllegalStateException("The Drop game's executable is missing after download.")
 
         val sidecar = StoreGameSidecar(
             store = Store.DROP,
@@ -169,7 +170,7 @@ internal class DropInstaller(
             achievements = false,
         )
         StoreInstalls.complete(app, folder, sidecar)
-        if (StoreGameSidecar.read(folder)?.isInstalled != true) return "The Drop install record could not be written."
+        if (StoreGameSidecar.read(folder)?.isInstalled != true) throw IllegalStateException("The Drop install record could not be written.")
         DropCheckpoint.remove(app, record.localId)
         StoresState.logLine("Drop installed \"${item.title}\"")
         return folder.absolutePath

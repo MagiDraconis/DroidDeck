@@ -190,7 +190,8 @@ internal object DropCheckpoint {
 
     private fun mutate(context: Context, localId: String, change: (DropJobRecord) -> Unit) {
         synchronized(lockFor(localId)) {
-            val record = load(context, localId) ?: return
+            val record = load(context, localId)
+                ?: throw IllegalStateException("Drop job record is missing")
             change(record)
             record.updatedAt = System.currentTimeMillis()
             writeLocked(context, record)
